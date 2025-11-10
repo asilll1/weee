@@ -14,10 +14,10 @@ parser = argparse.ArgumentParser()
 parser.add_argument('--model', help='Path to YOLO model file (example: "runs/detect/train/weights/best.pt")',
                     required=True)
 parser.add_argument('--source', help='Image source, can be image file ("test.jpg"), \
-                    image folder ("test_dir"), video file ("testvid.mp4"), or index of USB camera ("usb0")', 
+                    image folder ("test_dir"), video file ("testvid.mp4"), or index of USB camera (example: "0" or "1")', 
                     required=True)
 parser.add_argument('--thresh', help='Minimum confidence threshold for displaying detected objects (example: "0.4")',
-                    default=0.5)
+                    default=0.5, type=float) # Added type=float
 parser.add_argument('--resolution', help='Resolution in WxH to display inference results at (example: "640x480"), \
                     otherwise, match source resolution',
                     default=None)
@@ -58,12 +58,14 @@ elif os.path.isfile(img_source):
     else:
         print(f'File extension {ext} is not supported.')
         sys.exit(0)
-elif 'usb' in img_source:
+# --- WINDOWS-SPECIFIC CAMERA HANDLING UPDATE ---
+# Checks if the source is a string of digits, assuming it's a camera index.
+elif img_source.isdigit():
     source_type = 'usb'
-    usb_idx = int(img_source[3:])
-elif 'picamera' in img_source:
-    source_type = 'picamera'
-    picam_idx = int(img_source[8:])
+    usb_idx = int(img_source)
+# Removed 'elif 'usb' in img_source:'
+# Removed 'elif 'picamera' in img_source:'
+# ---------------------------------------------
 else:
     print(f'Input {img_source} is invalid. Please try again.')
     sys.exit(0)
@@ -72,7 +74,11 @@ else:
 resize = False
 if user_res:
     resize = True
-    resW, resH = int(user_res.split('x')[0]), int(user_res.split('x')[1])
+    try:
+        resW, resH = int(user_res.split('x')[0]), int(user_res.split('x')[1])
+    except ValueError:
+        print('ERROR: Resolution must be in WxH format (e.g., 1280x720).')
+        sys.exit(0)
 
 # Check if recording is valid and set up recording
 if record:
@@ -98,23 +104,24 @@ elif source_type == 'folder':
         _, file_ext = os.path.splitext(file)
         if file_ext in img_ext_list:
             imgs_list.append(file)
+            
 elif source_type == 'video' or source_type == 'usb':
-
-    if source_type == 'video': cap_arg = img_source
-    elif source_type == 'usb': cap_arg = usb_idx
-    cap = cv2.VideoCapture(cap_arg)
+    
+    if source_type == 'video': 
+        cap_arg = img_source
+        cap = cv2.VideoCapture(cap_arg) # Use default backend for video files
+    elif source_type == 'usb': 
+        cap_arg = usb_idx
+        # Explicitly use DirectShow backend for better reliability on Windows
+        cap = cv2.VideoCapture(cap_arg, cv2.CAP_DSHOW)
 
     # Set camera or video resolution if specified by user
     if user_res:
-        ret = cap.set(3, resW)
-        ret = cap.set(4, resH)
-
-elif source_type == 'picamera':
-    from picamera2 import Picamera2
-    cap = Picamera2()
-    cap.configure(cap.create_video_configuration(main={"format": 'XRGB8888', "size": (resW, resH)}))
-    cap.start()
-
+        ret = cap.set(cv2.CAP_PROP_FRAME_WIDTH, resW)
+        ret = cap.set(cv2.CAP_PROP_FRAME_HEIGHT, resH)
+        
+# Removed 'elif source_type == 'picamera':' block
+        
 # Set bounding box colors (using the Tableu 10 color scheme)
 bbox_colors = [(164,120,87), (68,148,228), (93,97,209), (178,182,133), (88,159,106), 
               (96,202,231), (159,124,168), (169,162,241), (98,118,150), (172,176,184)]
@@ -150,13 +157,8 @@ while True:
         if (frame is None) or (not ret):
             print('Unable to read frames from the camera. This indicates the camera is disconnected or not working. Exiting program.')
             break
-
-    elif source_type == 'picamera': # If source is a Picamera, grab frames using picamera interface
-        frame_bgra = cap.capture_array()
-        frame = cv2.cvtColor(np.copy(frame_bgra), cv2.COLOR_BGRA2BGR)
-        if (frame is None):
-            print('Unable to read frames from the Picamera. This indicates the camera is disconnected or not working. Exiting program.')
-            break
+        
+    # Removed 'elif source_type == 'picamera':' block
 
     # Resize frame to desired display resolution
     if resize == True:
@@ -188,7 +190,7 @@ while True:
         conf = detections[i].conf.item()
 
         # Draw box if confidence threshold is high enough
-        if conf > 0.5:
+        if conf > min_thresh: # Use min_thresh from arguments
 
             color = bbox_colors[classidx % 10]
             cv2.rectangle(frame, (xmin,ymin), (xmax,ymax), color, 2)
@@ -202,8 +204,8 @@ while True:
             # Basic example: count the number of objects in the image
             object_count = object_count + 1
 
-    # Calculate and draw framerate (if using video, USB, or Picamera source)
-    if source_type == 'video' or source_type == 'usb' or source_type == 'picamera':
+    # Calculate and draw framerate (if using video or USB source)
+    if source_type == 'video' or source_type == 'usb':
         cv2.putText(frame, f'FPS: {avg_frame_rate:0.2f}', (10,20), cv2.FONT_HERSHEY_SIMPLEX, .7, (0,255,255), 2) # Draw framerate
     
     # Display detection results
@@ -214,7 +216,7 @@ while True:
     # If inferencing on individual images, wait for user keypress before moving to next image. Otherwise, wait 5ms before moving to next frame.
     if source_type == 'image' or source_type == 'folder':
         key = cv2.waitKey()
-    elif source_type == 'video' or source_type == 'usb' or source_type == 'picamera':
+    elif source_type == 'video' or source_type == 'usb': # Removed 'picamera'
         key = cv2.waitKey(5)
     
     if key == ord('q') or key == ord('Q'): # Press 'q' to quit
@@ -230,7 +232,7 @@ while True:
 
     # Append FPS result to frame_rate_buffer (for finding average FPS over multiple frames)
     if len(frame_rate_buffer) >= fps_avg_len:
-        temp = frame_rate_buffer.pop(0)
+        frame_rate_buffer.pop(0) # Removed unused 'temp = '
         frame_rate_buffer.append(frame_rate_calc)
     else:
         frame_rate_buffer.append(frame_rate_calc)
@@ -243,7 +245,6 @@ while True:
 print(f'Average pipeline FPS: {avg_frame_rate:.2f}')
 if source_type == 'video' or source_type == 'usb':
     cap.release()
-elif source_type == 'picamera':
-    cap.stop()
+# Removed 'elif source_type == 'picamera':' block
 if record: recorder.release()
 cv2.destroyAllWindows()
